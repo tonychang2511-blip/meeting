@@ -23,11 +23,13 @@ button.on{background:var(--red);border-color:var(--red);color:#fff}
 .live .en{font-style:italic}
 .tag{display:inline-block;font-size:12px;padding:0 6px;margin-right:6px;border-radius:6px;border:1px solid var(--line);color:var(--mute);font-style:normal}
 .tag.it{border-color:#1f8a4c;color:#1f8a4c}
+.tag.ja{border-color:#b4231a;color:#b4231a}
 .seg{display:inline-flex;align-items:stretch;border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .seglbl{display:flex;align-items:center;padding:0 10px;font-size:14px;color:var(--mute);background:light-dark(#f5f6f9,#151726)}
 .seg button{border:0;border-left:1px solid var(--line);border-radius:0}
 .seg button.sel{background:var(--acc);color:var(--acc-ink);font-weight:600}
 .seg button.sel[data-l="it-IT"]{background:#1f8a4c;color:#fff}
+.seg button.sel[data-l="ja-JP"]{background:#b4231a;color:#fff}
 .empty{color:var(--mute);padding:20px 0}
 label{font-size:14px;color:var(--mute)}
 footer{padding:10px 18px;border-top:1px solid var(--line);font-size:13px;color:var(--mute);text-align:center}
@@ -37,13 +39,13 @@ footer{padding:10px 18px;border-top:1px solid var(--line);font-size:13px;color:v
 <header>
   <h1>會議即時字幕</h1>
   <button class="pri" id="mic">開始聆聽</button>
-  <div class="seg" role="group" aria-label="聽的語言"><span class="seglbl">正在聽</span><button data-l="en-GB" class="sel" aria-pressed="true">英文</button><button data-l="it-IT" aria-pressed="false">義大利文</button><button data-l="zh-TW" aria-pressed="false">中文</button></div>
+  <div class="seg" role="group" aria-label="聽的語言"><span class="seglbl">正在聽</span><button data-l="en-GB" class="sel" aria-pressed="true">英文</button><button data-l="it-IT" aria-pressed="false">義大利文</button><button data-l="ja-JP" aria-pressed="false">日文</button><button data-l="zh-TW" aria-pressed="false">中文</button></div>
   <button id="copyAll">複製紀錄</button>
   <button id="dl">下載紀錄</button>
   <button id="clear">清空</button>
   <div id="status">用 Chrome 開啟。Teams 改喇叭外放，按「開始聆聽」，瀏覽器問麥克風時按允許。</div>
 </header>
-<main id="feed"><p class="empty" id="empty">聽到的內容會出現在這裡；英文、義大利文下面附中文翻譯，中文直接記錄成逐字稿。</p></main>
+<main id="feed"><p class="empty" id="empty">聽到的內容會出現在這裡；英文、義大利文、日文下面附中文翻譯，中文直接記錄成逐字稿。</p></main>
 <footer>© 2026 Tony Jhang（張智翔）· 會議即時字幕 · 版權所有，僅供個人使用，未經同意請勿轉載、修改或商業使用</footer>
 
 <script>
@@ -91,16 +93,16 @@ async function tr(text, src){
   throw new Error("fail");
 }
 let activeLang = "en-GB", selLang = "en-GB";
-const LNAME = {"en-GB":"英文", "it-IT":"義大利文", "zh-TW":"中文"};
+const LNAME = {"en-GB":"英文", "it-IT":"義大利文", "ja-JP":"日文", "zh-TW":"中文"};
 const curSrc = () => activeLang.slice(0, 2);
-const LBL = {en:"英", it:"義", zh:"中"};
+const LBL = {en:"英", it:"義", ja:"日", zh:"中"};
 
 function add(en){
   const src = curSrc();
   $("empty")?.remove();
   const el = document.createElement("div"); el.className = "item";
   const a = document.createElement("p"); a.className = "en";
-  const tag = document.createElement("span"); tag.className = "tag" + (src === "it" ? " it" : ""); tag.textContent = LBL[src] || "英";
+  const tag = document.createElement("span"); tag.className = "tag" + (src === "it" || src === "ja" ? " " + src : ""); tag.textContent = LBL[src] || "英";
   a.append(tag, document.createTextNode(en));
   const b = document.createElement("p"); b.className = "zh"; b.textContent = "翻譯中…";
   el.append(a, b);
@@ -127,8 +129,8 @@ function commitPending(force){
   const words = pending.split(/\s+/).length, idle = Date.now() - lastChange;
   let cut = -1;
   if (force || idle > 1100) cut = raw.length;
-  else if (curSrc() === "zh"){                         // Chinese has no spaces: cut long runs by characters / punctuation
-    if (raw.length >= 60){ const m = [...raw.slice(0, 60).matchAll(/[。？！，,.?!]/g)].pop(); cut = m && m.index > 15 ? m.index + 1 : 50; }
+  else if (curSrc() === "zh" || curSrc() === "ja"){    // Chinese/Japanese have no spaces: cut long runs by characters / punctuation
+    if (raw.length >= 60){ const m = [...raw.slice(0, 60).matchAll(/[。？！，、,.?!]/g)].pop(); cut = m && m.index > 15 ? m.index + 1 : 50; }
   }           // speaker paused: send everything
   else if (words >= 22){                                // long run-on speech: cut at a sentence end, else after ~18 words
     const m = [...raw.matchAll(/[.?!](\s|$)/g)].pop();
