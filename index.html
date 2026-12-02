@@ -23,26 +23,22 @@ button.on{background:var(--red);border-color:var(--red);color:#fff}
 .live .en{font-style:italic}
 .tag{display:inline-block;font-size:12px;padding:0 6px;margin-right:6px;border-radius:6px;border:1px solid var(--line);color:var(--mute);font-style:normal}
 .tag.it{border-color:#1f8a4c;color:#1f8a4c}
-#swap.it{border-color:#1f8a4c;color:#1f8a4c;font-weight:600}
+.seg{display:inline-flex;align-items:stretch;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seglbl{display:flex;align-items:center;padding:0 10px;font-size:14px;color:var(--mute);background:light-dark(#f5f6f9,#151726)}
+.seg button{border:0;border-left:1px solid var(--line);border-radius:0}
+.seg button.sel{background:var(--acc);color:var(--acc-ink);font-weight:600}
+.seg button.sel[data-l="it-IT"]{background:#1f8a4c;color:#fff}
 .empty{color:var(--mute);padding:20px 0}
 label{font-size:14px;color:var(--mute)}
 footer{padding:10px 18px;border-top:1px solid var(--line);font-size:13px;color:var(--mute);text-align:center}
-select{font:inherit;font-size:15px;min-height:42px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 8px}
 </style>
 </head>
 <body>
 <header>
   <h1>會議即時字幕</h1>
   <button class="pri" id="mic">開始聆聽</button>
-  <label>聽的語言 <select id="lang">
-    <option value="en-US">英文（美式）</option>
-    <option value="en-GB">英文（英式／歐洲）</option>
-    <option value="it-IT">義大利文</option>
-    <option value="zh-TW">中文（內部會議逐字稿）</option>
-  </select></label>
-  <button id="swap">英 ⇄ 義</button>
-  <button id="copy">複製最近對話（貼給 Claude 想回覆）</button>
-  <button id="copyAll">複製整場紀錄</button>
+  <div class="seg" role="group" aria-label="聽的語言"><span class="seglbl">正在聽</span><button data-l="en-GB" class="sel" aria-pressed="true">英文</button><button data-l="it-IT" aria-pressed="false">義大利文</button><button data-l="zh-TW" aria-pressed="false">中文</button></div>
+  <button id="copyAll">複製紀錄</button>
   <button id="dl">下載紀錄</button>
   <button id="clear">清空</button>
   <div id="status">用 Chrome 開啟。Teams 改喇叭外放，按「開始聆聽」，瀏覽器問麥克風時按允許。</div>
@@ -94,7 +90,8 @@ async function tr(text, src){
   }
   throw new Error("fail");
 }
-let activeLang = "en-US";
+let activeLang = "en-GB", selLang = "en-GB";
+const LNAME = {"en-GB":"英文", "it-IT":"義大利文", "zh-TW":"中文"};
 const curSrc = () => activeLang.slice(0, 2);
 const LBL = {en:"英", it:"義", zh:"中"};
 
@@ -149,7 +146,7 @@ function start(){
   kill();
   sessionText = ""; committed = 0; lastChange = Date.now();
   const r = new SR(); rec = r;
-  activeLang = $("lang").value; r.lang = activeLang; r.continuous = true; r.interimResults = true;
+  activeLang = selLang; r.lang = activeLang; r.continuous = true; r.interimResults = true;
   r.onresult = e => {
     let t = ""; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
     if (t !== sessionText){ sessionText = t; lastChange = Date.now(); }
@@ -162,7 +159,7 @@ function start(){
   r.onend = () => { commitPending(true); if (rec === r && want) setTimeout(() => { if (want) start(); }, 150); };
   try { r.start(); }
   catch(e){ setTimeout(() => { try { r.start(); } catch(e2){ status("啟動失敗，請重新整理頁面再試。"); } }, 400); }
-  status(`聆聽中：${$("lang").selectedOptions[0].textContent}。對方停頓約 1 秒就會自動翻譯（翻譯：${mode}）`);
+  status(`聆聽中：${LNAME[selLang]}。` + (selLang === "zh-TW" ? "直接記錄成逐字稿。" : `對方停頓約 1 秒就會自動翻譯（翻譯：${mode}）`));
 }
 function stop(){ commitPending(true); kill(); live(""); }
 function ui(){ $("mic").textContent = want ? "停止聆聽" : "開始聆聽"; $("mic").classList.toggle("on", want); if (!want) status("已停止"); }
@@ -172,27 +169,14 @@ $("mic").addEventListener("click", () => {
   want = !want; ui();
   if (want) start(); else stop();
 });
-let lastEn = "en-US";
-function langChanged(){
+document.querySelectorAll(".seg button").forEach(btn => btn.addEventListener("click", () => {
+  if (btn.dataset.l === selLang) return;
   if (want) commitPending(true);
-  if (!want) activeLang = $("lang").value;
-  const it = $("lang").value === "it-IT";
-  if ($("lang").value.startsWith("en")) lastEn = $("lang").value;
-  $("swap").classList.toggle("it", it);
-  $("swap").textContent = it ? "義 → 切回英文" : "英 ⇄ 義";
-  if (want){ commitPending(true); start(); }
-}
-$("lang").addEventListener("change", langChanged);
-$("swap").addEventListener("click", () => {
-  $("lang").value = $("lang").value === "it-IT" ? lastEn : "it-IT";
-  langChanged();
-});
+  selLang = btn.dataset.l;
+  document.querySelectorAll(".seg button").forEach(x => { const on = x === btn; x.classList.toggle("sel", on); x.setAttribute("aria-pressed", on); });
+  if (want) start(); else activeLang = selLang;
+}));
 
-$("copy").addEventListener("click", () => {
-  const t = "以下是我跟 IVECO 原廠開會時對方最近說的話，請給我 2～3 個簡單口語的英文回覆選項，附中文意思：\n\n" +
-    log.slice(-8).map(x => "對方" + (x.src === "it" ? "（義大利文）" : x.src === "zh" ? "（中文）" : "") + "：" + x.en + (x.src === "it" && x.zh ? "（" + x.zh + "）" : "")).join("\n");
-  navigator.clipboard.writeText(t).then(() => { $("copy").textContent = "已複製！"; setTimeout(() => $("copy").textContent = "複製最近對話（貼給 Claude 想回覆）", 1500); });
-});
 const hm = d => d.toTimeString().slice(0, 5);
 function fullLog(){
   const day = log[0] ? log[0].t.toLocaleDateString("zh-TW") : new Date().toLocaleDateString("zh-TW");
@@ -202,7 +186,7 @@ function flash(btn, txt){ const o = btn.textContent; btn.textContent = txt; setT
 $("copyAll").addEventListener("click", e => {
   const b = e.currentTarget;
   if (!log.length){ flash(b, "還沒有紀錄"); return; }
-  navigator.clipboard.writeText(fullLog()).then(() => flash(b, "已複製整場！"), () => flash(b, "複製失敗"));
+  navigator.clipboard.writeText(fullLog()).then(() => flash(b, "已複製！"), () => flash(b, "複製失敗"));
 });
 $("dl").addEventListener("click", e => {
   if (!log.length){ flash(e.currentTarget, "還沒有紀錄"); return; }
