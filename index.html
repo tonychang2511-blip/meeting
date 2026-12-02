@@ -87,34 +87,54 @@ function live(text){
   liveEl.firstChild.textContent = text; scroll();
 }
 
+let sessionText = "", committed = 0, lastChange = 0;
+function commitPending(force){
+  if (sessionText.length < committed) committed = sessionText.length;
+  const raw = sessionText.slice(committed); const pending = raw.trim();
+  if (!pending) return;
+  const words = pending.split(/\s+/).length, idle = Date.now() - lastChange;
+  let cut = -1;
+  if (force || idle > 1100) cut = raw.length;           // speaker paused: send everything
+  else if (words >= 22){                                // long run-on speech: cut at a sentence end, else after ~18 words
+    const m = [...raw.matchAll(/[.?!](\s|$)/g)].pop();
+    if (m && m.index > 10) cut = m.index + 1;
+    else { const parts = raw.split(/(\s+)/); let n = 0, len = 0;
+      for (const p of parts){ len += p.length; if (/\S/.test(p) && ++n >= 18) break; } cut = len; }
+  }
+  if (cut > 0){ const chunk = raw.slice(0, cut).trim(); committed += cut; if (chunk) add(chunk); }
+  live(sessionText.slice(committed).trim());
+}
+setInterval(() => { if (want) commitPending(false); }, 300);
+
+function kill(){ if (rec){ rec.onend = null; rec.onresult = null; rec.onerror = null; try { rec.abort(); } catch(e) {} rec = null; } }
 function start(){
-  rec = new SR();
-  rec.lang = $("lang").value; rec.continuous = true; rec.interimResults = true;
-  rec.onresult = e => {
-    let interim = "";
-    for (let i = e.resultIndex; i < e.results.length; i++){
-      const r = e.results[i];
-      if (r.isFinal){ const t = r[0].transcript.trim(); if (t) add(t); }
-      else interim += r[0].transcript;
-    }
-    live(interim.trim());
+  kill();
+  sessionText = ""; committed = 0; lastChange = Date.now();
+  const r = new SR(); rec = r;
+  r.lang = $("lang").value; r.continuous = true; r.interimResults = true;
+  r.onresult = e => {
+    let t = ""; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+    if (t !== sessionText){ sessionText = t; lastChange = Date.now(); }
+    live(sessionText.slice(committed).trim());
   };
-  rec.onerror = e => {
-    if (e.error === "not-allowed" || e.error === "service-not-allowed"){ want = false; ui(); status("麥克風被拒絕：點網址列左邊的圖示，把麥克風改成允許，再按一次。"); }
+  r.onerror = e => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed"){ want = false; kill(); ui(); status("麥克風被拒絕：點網址列左邊的圖示，把麥克風改成允許，再按一次。"); }
     else if (e.error === "network") status("語音辨識需要網路，請檢查連線。");
   };
-  rec.onend = () => { live(""); if (want) { try { rec.start(); } catch(e) {} } else ui(); }; // Chrome stops after silence: restart
-  rec.start();
-  status(`聆聽中…（翻譯：${mode}）`);
+  r.onend = () => { commitPending(true); if (rec === r && want) setTimeout(() => { if (want) start(); }, 150); };
+  try { r.start(); }
+  catch(e){ setTimeout(() => { try { r.start(); } catch(e2){ status("啟動失敗，請重新整理頁面再試。"); } }, 400); }
+  status(`聆聽中…對方停頓約 1 秒就會自動翻譯（翻譯：${mode}）`);
 }
+function stop(){ commitPending(true); kill(); live(""); }
 function ui(){ $("mic").textContent = want ? "停止聆聽" : "開始聆聽"; $("mic").classList.toggle("on", want); if (!want) status("已停止"); }
 
 $("mic").addEventListener("click", () => {
   if (!SR){ status("這個瀏覽器不支援語音辨識，請改用 Chrome。"); return; }
   want = !want; ui();
-  if (want) start(); else rec?.stop();
+  if (want) start(); else stop();
 });
-$("lang").addEventListener("change", () => { if (want){ rec.onend = null; rec.stop(); start(); } });
+$("lang").addEventListener("change", () => { if (want){ commitPending(true); start(); } });
 
 $("copy").addEventListener("click", () => {
   const t = "以下是我跟 IVECO 原廠開會時對方最近說的話，請給我 2～3 個簡單口語的英文回覆選項，附中文意思：\n\n" +
