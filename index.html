@@ -34,6 +34,8 @@ button.nudge{animation:nudge 1s ease-in-out infinite}
 .seg button.sel{background:var(--acc);color:var(--acc-ink);font-weight:600}
 .seg button.sel[data-l="it-IT"]{background:#1f8a4c;color:#fff}
 .seg button.sel[data-l="ja-JP"]{background:#b4231a;color:#fff}
+.seg button,.seglbl{white-space:nowrap}
+@media(max-width:560px){.seg{display:flex;width:100%}.seg button{flex:1 1 auto;padding:0 6px}.seglbl{padding:0 8px}#mic{flex:1 1 auto}}
 .seg button.arm{outline:3px dashed var(--acc);outline-offset:-4px;font-weight:600}
 .empty{color:var(--mute);padding:20px 0}
 label{font-size:14px;color:var(--mute)}
@@ -229,7 +231,7 @@ document.querySelectorAll(".seg button").forEach(btn => btn.addEventListener("cl
   if (want) commitPending(true);
   selLang = btn.dataset.l;
   document.querySelectorAll(".seg button").forEach(x => { const on = x === btn; x.classList.toggle("sel", on); x.setAttribute("aria-pressed", on); });
-  if (!want){ activeLang = selLang; ui(); return; }
+  if (!want){ activeLang = selLang; $("mic").textContent = `開始聆聽（${LNAME[selLang]}）`; return; }
   if (IOS){                                            // iPhone: switching while listening must be restarted by a tap
     stop(); want = false; ui(); activeLang = selLang;
     $("mic").classList.add("nudge");
