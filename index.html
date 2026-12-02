@@ -21,6 +21,7 @@ button.on{background:var(--red);border-color:var(--red);color:#fff}
 .en{margin:0;color:var(--mute);font-size:15px}
 .zh{margin:4px 0 0;font-size:22px;line-height:1.45}
 .live .en{font-style:italic}
+.draft{color:var(--mute);font-style:italic}
 .tag{display:inline-block;font-size:12px;padding:0 6px;margin-right:6px;border-radius:6px;border:1px solid var(--line);color:var(--mute);font-style:normal}
 .tag.it{border-color:#1f8a4c;color:#1f8a4c}
 .tag.ja{border-color:#b4231a;color:#b4231a}
@@ -53,42 +54,43 @@ footer{padding:10px 18px;border-top:1px solid var(--line);font-size:13px;color:v
 const $ = id => document.getElementById(id);
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const log = [];
-let rec = null, want = false, liveEl = null, translator = null, mode = "";
+let rec = null, want = false, liveEl = null;
 
 function status(t){ $("status").textContent = t; }
 function scroll(){ const f = $("feed"); f.scrollTop = f.scrollHeight; }
 
-// ---- translation: Chrome built-in (on-device) first, Google Translate web as fallback ----
-const translators = {};
-async function getTranslator(src){
-  if (src in translators) return translators[src];
-  translators[src] = null;
-  try {
-    if ("Translator" in self){
-      const a = await Translator.availability({sourceLanguage:src, targetLanguage:"zh-Hant"});
-      if (a !== "unavailable"){
-        translators[src] = await Translator.create({sourceLanguage:src, targetLanguage:"zh-Hant",
-          monitor(m){ m.addEventListener("downloadprogress", e => status(`下載翻譯模型 ${Math.round(e.loaded*100)}%…`)); }});
-      }
-    }
-  } catch(e) {}
-  return translators[src];
+// ---- translation: Google Translate web endpoints, hedged (start a second request if the first is slow) ----
+const tcache = new Map();
+function fetchT(url, ms){
+  const c = new AbortController(); const to = setTimeout(() => c.abort(), ms);
+  return fetch(url, {signal: c.signal}).finally(() => clearTimeout(to));
 }
-async function initTranslator(){ mode = (await getTranslator("en")) ? "Chrome 內建翻譯" : "Google 翻譯"; }
-async function gtrans(text, src){
+function viaC5(q, src){
+  return fetchT(`https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${src}&tl=zh-TW&q=` + q, 4000)
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(j => { const v = Array.isArray(j[0]) ? j[0][0] : j[0]; if (!v) throw new Error("empty"); return v; });
+}
+function viaGapi(q, src){
+  return fetchT(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${src}&tl=zh-TW&dt=t&q=` + q, 4000)
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(j => j[0].map(x => x[0]).join(""));
+}
+function gtrans(text, src){
   const q = encodeURIComponent(text);
-  try {
-    const r = await fetch(`https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${src}&tl=zh-TW&q=` + q);
-    if (r.ok){ const j = await r.json(); const v = Array.isArray(j[0]) ? j[0][0] : j[0]; if (v) return v; }
-  } catch(e) {}
-  const r = await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${src}&tl=zh-TW&dt=t&q=` + q);
-  const j = await r.json(); return j[0].map(x => x[0]).join("");
+  return new Promise((resolve, reject) => {
+    let fails = 0, second = false;
+    const ok = v => resolve(v), bad = () => { if (++fails >= 2) reject(new Error("fail")); else startSecond(); };
+    const startSecond = () => { if (second) return; second = true; viaGapi(q, src).then(ok, bad); };
+    viaC5(q, src).then(ok, bad);
+    setTimeout(startSecond, 400);                       // first one slow? ask the other one too, take whichever answers first
+  });
 }
 async function tr(text, src){
-  const t = await getTranslator(src);
-  if (t){ try { return await t.translate(text); } catch(e) {} }
-  for (let i = 0; i < 3; i++){
-    try { return await gtrans(text, src); } catch(e){ await new Promise(r => setTimeout(r, 700 * (i + 1))); }
+  const key = src + "|" + text;
+  if (tcache.has(key)) return tcache.get(key);
+  for (let i = 0; i < 2; i++){
+    try { const v = await gtrans(text, src); tcache.set(key, v); return v; }
+    catch(e){ await new Promise(r => setTimeout(r, 500)); }
   }
   throw new Error("fail");
 }
@@ -114,11 +116,20 @@ function add(en){
           .catch(() => { b.textContent = "（翻譯失敗，點這裡重試）"; el.style.cursor = "pointer"; el.onclick = go; }); };
   go();
 }
+let draftSeq = 0, lastDraftAt = 0;
 function live(text){
-  if (!text){ liveEl?.remove(); liveEl = null; return; }
+  if (!text){ liveEl?.remove(); liveEl = null; draftSeq++; return; }
   if (!liveEl){ liveEl = document.createElement("div"); liveEl.className = "item live";
-    const p = document.createElement("p"); p.className = "en"; liveEl.append(p); $("empty")?.remove(); $("feed").append(liveEl); }
+    const p = document.createElement("p"); p.className = "en";
+    const d = document.createElement("p"); d.className = "zh draft";
+    liveEl.append(p, d); $("empty")?.remove(); $("feed").append(liveEl); }
   liveEl.firstChild.textContent = text; scroll();
+  // draft translation while the speaker is still talking (throttled)
+  const src = curSrc();
+  if (src === "zh" || Date.now() - lastDraftAt < 1200) return;
+  if (src === "ja" ? text.length < 6 : text.split(/\s+/).length < 4) return;
+  lastDraftAt = Date.now(); const seq = ++draftSeq;
+  gtrans(text, src).then(z => { if (seq === draftSeq && liveEl) liveEl.lastChild.textContent = z; }, () => {});
 }
 
 let sessionText = "", committed = 0, lastChange = 0;
@@ -128,7 +139,7 @@ function commitPending(force){
   if (!pending) return;
   const words = pending.split(/\s+/).length, idle = Date.now() - lastChange;
   let cut = -1;
-  if (force || idle > 1100) cut = raw.length;
+  if (force || idle > 900) cut = raw.length;
   else if (curSrc() === "zh" || curSrc() === "ja"){    // Chinese/Japanese have no spaces: cut long runs by characters / punctuation
     if (raw.length >= 60){ const m = [...raw.slice(0, 60).matchAll(/[。？！，、,.?!]/g)].pop(); cut = m && m.index > 15 ? m.index + 1 : 50; }
   }           // speaker paused: send everything
@@ -138,7 +149,7 @@ function commitPending(force){
     else { const parts = raw.split(/(\s+)/); let n = 0, len = 0;
       for (const p of parts){ len += p.length; if (/\S/.test(p) && ++n >= 18) break; } cut = len; }
   }
-  if (cut > 0){ const chunk = raw.slice(0, cut).trim(); committed += cut; if (chunk) add(chunk); }
+  if (cut > 0){ const chunk = raw.slice(0, cut).trim(); committed += cut; draftSeq++; if (liveEl) liveEl.lastChild.textContent = ""; if (chunk) add(chunk); }
   live(sessionText.slice(committed).trim());
 }
 setInterval(() => { if (want) commitPending(false); }, 300);
@@ -146,7 +157,7 @@ setInterval(() => { if (want) commitPending(false); }, 300);
 let closing = null;
 function kill(){                                       // stop the current session; remember when it has really closed (iPhone needs this)
   if (!rec) return;
-  const old = rec; rec = null; old.onresult = null; old.onerror = null; old.onstart = null;
+  const old = rec; rec = null; old.onresult = null; old.onerror = null; old.onstart = null; old.onaudiostart = null;
   closing = new Promise(res => { old.onend = () => res(); setTimeout(res, 1000); });
   try { old.abort(); } catch(e) {}
 }
@@ -162,9 +173,10 @@ async function start(){
     want = false; ui();
     status("沒有成功開始收音，請再按一次「開始聆聽」（手機切換語言後常需要重按）。");
   };
-  r.onstart = () => { started = true; status(`聆聽中：${LNAME[selLang]}。` + (selLang === "zh-TW" ? "直接記錄成逐字稿。" : `對方停頓約 1 秒就會自動翻譯（翻譯：${mode}）`)); };
+  const listening = () => { started = true; status(`聆聽中：${LNAME[selLang]}。` + (selLang === "zh-TW" ? "直接記錄成逐字稿。" : "邊聽邊翻譯，對方停頓後會出現正式翻譯。")); };
+  r.onstart = listening; r.onaudiostart = listening;
   r.onresult = e => {
-    started = true;
+    if (!started) listening();
     let t = ""; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
     if (t !== sessionText){ sessionText = t; lastChange = Date.now(); }
     live(sessionText.slice(committed).trim());
@@ -221,7 +233,6 @@ $("clear").addEventListener("click", () => {
   delete $("clear").dataset.sure; log.length = 0; $("feed").innerHTML = '<p class="empty" id="empty">已清空。</p>'; liveEl = null; });
 
 if (!SR){ $("mic").disabled = true; status("這個瀏覽器不支援語音辨識，請改用 Chrome。"); }
-initTranslator();
 }
 </script>
 </body>
