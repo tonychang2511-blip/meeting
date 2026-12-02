@@ -34,6 +34,7 @@ button.nudge{animation:nudge 1s ease-in-out infinite}
 .seg button.sel{background:var(--acc);color:var(--acc-ink);font-weight:600}
 .seg button.sel[data-l="it-IT"]{background:#1f8a4c;color:#fff}
 .seg button.sel[data-l="ja-JP"]{background:#b4231a;color:#fff}
+.seg button.arm{outline:3px dashed var(--acc);outline-offset:-4px;font-weight:600}
 .empty{color:var(--mute);padding:20px 0}
 label{font-size:14px;color:var(--mute)}
 footer{padding:10px 18px;border-top:1px solid var(--line);font-size:13px;color:var(--mute);text-align:center}
@@ -42,7 +43,7 @@ footer{padding:10px 18px;border-top:1px solid var(--line);font-size:13px;color:v
 <body>
 <header>
   <h1>會議即時字幕</h1>
-  <button class="pri" id="mic">開始聆聽</button>
+  <button class="pri" id="mic">開始聆聽（英文）</button>
   <div class="seg" role="group" aria-label="聽的語言"><span class="seglbl">正在聽</span><button data-l="en-GB" class="sel" aria-pressed="true">英文</button><button data-l="it-IT" aria-pressed="false">義大利文</button><button data-l="ja-JP" aria-pressed="false">日文</button><button data-l="zh-TW" aria-pressed="false">中文</button></div>
   <button id="copyAll">複製紀錄</button>
   <button id="dl">下載紀錄</button>
@@ -206,7 +207,7 @@ async function start(){
   setTimeout(() => { if (rec === r && !started) fail(); }, 3000);
 }
 function stop(){ commitPending(true); kill(); live(""); }
-function ui(){ $("mic").textContent = want ? "停止聆聽" : "開始聆聽"; $("mic").classList.toggle("on", want); if (!want) status("已停止"); }
+function ui(){ $("mic").textContent = want ? "停止聆聽" : `開始聆聽（${LNAME[selLang]}）`; $("mic").classList.toggle("on", want); if (!want) status("已停止"); }
 
 $("mic").addEventListener("click", () => {
   $("mic").classList.remove("nudge");
@@ -214,16 +215,25 @@ $("mic").addEventListener("click", () => {
   want = !want; ui();
   if (want) start(); else stop();
 });
+let armed = null, armTimer = 0;                       // iPhone: a language tap while listening must be confirmed by a second tap
+function disarm(){ if (armed){ armed.classList.remove("arm"); armed = null; } clearTimeout(armTimer); }
 document.querySelectorAll(".seg button").forEach(btn => btn.addEventListener("click", () => {
-  if (btn.dataset.l === selLang) return;
+  if (btn.dataset.l === selLang){ disarm(); return; }
+  if (IOS && want && armed !== btn){
+    disarm(); armed = btn; btn.classList.add("arm");
+    status(`再點一次「${LNAME[btn.dataset.l]}」才會切換（iPhone 切換時會暫停收音）。`);
+    armTimer = setTimeout(() => { disarm(); if (want) status(`聆聽中：${LNAME[selLang]}。已取消切換，繼續收音。`); }, 3000);
+    return;
+  }
+  disarm();
   if (want) commitPending(true);
   selLang = btn.dataset.l;
   document.querySelectorAll(".seg button").forEach(x => { const on = x === btn; x.classList.toggle("sel", on); x.setAttribute("aria-pressed", on); });
-  if (!want){ activeLang = selLang; return; }
+  if (!want){ activeLang = selLang; ui(); return; }
   if (IOS){                                            // iPhone: switching while listening must be restarted by a tap
     stop(); want = false; ui(); activeLang = selLang;
     $("mic").classList.add("nudge");
-    status(`已切換到${LNAME[selLang]}。iPhone 需要再按一次「開始聆聽」。`);
+    status(`已切換到${LNAME[selLang]}，收音已暫停。請按「開始聆聽（${LNAME[selLang]}）」繼續。`);
     return;
   }
   start();
