@@ -138,10 +138,20 @@ function live(text){
   gtrans(text, src).then(z => { if (seq === draftSeq && liveEl) liveEl.lastChild.textContent = z; }, () => {});
 }
 
-let sessionText = "", committed = 0, lastChange = 0;
+let sessionText = "", committedText = "", lastChange = 0;
+let chunkStarts = [];                                   // where each already-shown line began inside sessionText
+function rest(){                                        // text not yet turned into a line; survives the recognizer rewriting earlier words
+  if (sessionText.startsWith(committedText)) return sessionText.slice(committedText.length);
+  let i = 0; const m = Math.min(sessionText.length, committedText.length);
+  while (i < m && sessionText[i] === committedText[i]) i++;
+  // earlier words were rewritten: show that whole sentence again in its corrected form instead of cutting mid-sentence
+  let st = 0; for (const c of chunkStarts) if (c <= i) st = c;
+  chunkStarts = chunkStarts.filter(c => c < st);
+  committedText = sessionText.slice(0, st);
+  return sessionText.slice(st);
+}
 function commitPending(force){
-  if (sessionText.length < committed) committed = sessionText.length;
-  const raw = sessionText.slice(committed); const pending = raw.trim();
+  const raw = rest(); const pending = raw.trim();
   if (!pending) return;
   const words = pending.split(/\s+/).length, idle = Date.now() - lastChange;
   let cut = -1;
@@ -155,8 +165,8 @@ function commitPending(force){
     else { const parts = raw.split(/(\s+)/); let n = 0, len = 0;
       for (const p of parts){ len += p.length; if (/\S/.test(p) && ++n >= 18) break; } cut = len; }
   }
-  if (cut > 0){ const chunk = raw.slice(0, cut).trim(); committed += cut; draftSeq++; if (liveEl) liveEl.lastChild.textContent = ""; if (chunk) add(chunk); }
-  live(sessionText.slice(committed).trim());
+  if (cut > 0){ const chunk = raw.slice(0, cut).trim(); chunkStarts.push(committedText.length); committedText += raw.slice(0, cut); draftSeq++; if (liveEl) liveEl.lastChild.textContent = ""; if (chunk) add(chunk); }
+  live(rest().trim());
 }
 setInterval(() => { if (want) commitPending(false); }, 300);
 
@@ -170,7 +180,15 @@ function kill(){                                       // stop the current sessi
   try { old.stop(); } catch(e) {}
   setTimeout(() => { if (!c.done) try { old.abort(); } catch(e) {} }, 400);
 }
-let startGen = 0;
+let startGen = 0, quickFails = 0, lastErr = "", lastHeard = 0, wake = null;
+function halt(msg){ want = false; kill(); live(""); ui(); releaseWake(); status(msg); }
+async function holdWake(){ try { if ("wakeLock" in navigator && !wake && want) wake = await navigator.wakeLock.request("screen"); wake?.addEventListener("release", () => { wake = null; }); } catch(e) {} }
+function releaseWake(){ try { wake?.release(); } catch(e) {} wake = null; }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && want) holdWake(); });
+setInterval(() => {                                     // long silence: hint that listening may have stopped
+  if (want && rec && lastHeard && Date.now() - lastHeard > 25000 && !/沒聽到聲音/.test($("status").textContent))
+    status("已經 25 秒沒聽到聲音。如果對方正在講話，請按「停止聆聽」再按「開始聆聽」。");
+}, 2000);
 async function start(){
   const gen = ++startGen;                              // only the most recent start request may open the microphone
   kill();
@@ -179,30 +197,44 @@ async function start(){
   if (gen !== startGen) return;
   closing = null;
   if (!want) return;
-  sessionText = ""; committed = 0; lastChange = Date.now();
-  const r = new SR(); rec = r; let started = false;
+  sessionText = ""; committedText = ""; chunkStarts = []; lastChange = Date.now();
+  const r = new SR(); rec = r; let started = false, gotResult = false; const t0 = Date.now();
   activeLang = selLang; r.lang = activeLang; r.continuous = true; r.interimResults = true;
   const fail = () => {
     if (rec === r) kill();
     want = false; ui();
     status("沒有成功開始收音，請再按一次「開始聆聽」（手機切換語言後常需要重按）。");
   };
-  const listening = () => { started = true; status(`聆聽中：${LNAME[selLang]}。` + (selLang === "zh-TW" ? "直接記錄成逐字稿。" : "邊聽邊翻譯，對方停頓後會出現正式翻譯。")); };
+  const listening = () => { started = true; lastHeard = lastHeard || Date.now(); status(`聆聽中：${LNAME[selLang]}。` + (selLang === "zh-TW" ? "直接記錄成逐字稿。" : "邊聽邊翻譯，對方停頓後會出現正式翻譯。")); };
   r.onstart = listening; r.onaudiostart = listening;
   r.onresult = e => {
     if (!started) listening();
-    let t = ""; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+    gotResult = true; lastHeard = Date.now();
+    const spaced = !/^(zh|ja)/.test(activeLang);
+    let t = ""; for (let i = 0; i < e.results.length; i++){
+      const seg = e.results[i][0].transcript;
+      t += (spaced && t && !/\s$/.test(t) && !/^\s/.test(seg)) ? " " + seg : seg;   // Safari omits the space between segments
+    }
     if (t !== sessionText){ sessionText = t; lastChange = Date.now(); }
-    live(sessionText.slice(committed).trim());
+    live(rest().trim());
   };
   r.onerror = e => {
-    if (e.error === "not-allowed" || e.error === "service-not-allowed"){ want = false; kill(); ui(); status("麥克風被拒絕：點網址列左邊的圖示，把麥克風改成允許，再按一次。"); }
-    else if (e.error === "network") status("語音辨識需要網路，請檢查連線。");
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") halt("麥克風被拒絕：請到瀏覽器或手機設定允許這個網站使用麥克風，再按一次「開始聆聽」。");
+    else if (e.error === "audio-capture") halt("找不到麥克風：請確認麥克風有接好、沒有被其他程式占用，再按「開始聆聽」。");
+    else if (e.error === "network") lastErr = "語音辨識連不上網路，請檢查連線後再按「開始聆聽」。";
   };
-  r.onend = () => {                                     // browser stopped on its own (silence/timeout): keep listening
+  r.onend = () => {                                     // browser stopped on its own (silence/timeout)
     if (rec !== r) return;
     rec = null; commitPending(true);
-    if (want) setTimeout(() => { if (want && !rec) start(); }, 150);
+    if (!want) return;
+    if (IOS){                                           // iPhone: a restart without a tap can look alive but hear nothing -> ask for a tap
+      want = false; ui(); $("mic").classList.add("nudge"); releaseWake();
+      status("收音被 iPhone 中斷了（可能是安靜太久、來電或切到別的 App）。請按「開始聆聽」繼續。");
+      return;
+    }
+    quickFails = (!gotResult && Date.now() - t0 < 1500) ? quickFails + 1 : 0;   // stop instead of restarting forever
+    if (quickFails >= 3){ halt(lastErr || "收音一直無法維持，請檢查麥克風和網路後再按「開始聆聽」。"); return; }
+    setTimeout(() => { if (want && !rec) start(); }, quickFails ? 600 : 150);
   };
   status("啟動中…");
   try { r.start(); } catch(e){ fail(); return; }
@@ -212,10 +244,10 @@ function stop(){ commitPending(true); kill(); live(""); }
 function ui(){ $("mic").textContent = want ? "停止聆聽" : `開始聆聽（${LNAME[selLang]}）`; $("mic").classList.toggle("on", want); if (!want) status("已停止"); }
 
 $("mic").addEventListener("click", () => {
-  $("mic").classList.remove("nudge");
+  $("mic").classList.remove("nudge"); disarm();
   if (!SR){ status("這個瀏覽器不支援語音辨識，請改用 Chrome。"); return; }
   want = !want; ui();
-  if (want) start(); else stop();
+  if (want){ quickFails = 0; lastErr = ""; lastHeard = Date.now(); holdWake(); start(); } else { stop(); releaseWake(); }
 });
 let armed = null, armTimer = 0;                       // iPhone: a language tap while listening must be confirmed by a second tap
 function disarm(){ if (armed){ armed.classList.remove("arm"); armed = null; } clearTimeout(armTimer); }
@@ -233,7 +265,7 @@ document.querySelectorAll(".seg button").forEach(btn => btn.addEventListener("cl
   document.querySelectorAll(".seg button").forEach(x => { const on = x === btn; x.classList.toggle("sel", on); x.setAttribute("aria-pressed", on); });
   if (!want){ activeLang = selLang; $("mic").textContent = `開始聆聽（${LNAME[selLang]}）`; return; }
   if (IOS){                                            // iPhone: switching while listening must be restarted by a tap
-    stop(); want = false; ui(); activeLang = selLang;
+    stop(); want = false; ui(); activeLang = selLang; releaseWake();
     $("mic").classList.add("nudge");
     status(`已切換到${LNAME[selLang]}，收音已暫停。請按「開始聆聽（${LNAME[selLang]}）」繼續。`);
     return;
@@ -263,7 +295,8 @@ $("clear").addEventListener("click", () => {
   if (log.length && !$("clear").dataset.sure){ $("clear").dataset.sure = 1; flash($("clear"), "再按一次確認清空"); setTimeout(() => delete $("clear").dataset.sure, 2500); return; }
   delete $("clear").dataset.sure; log.length = 0; $("feed").innerHTML = '<p class="empty" id="empty">已清空。</p>'; liveEl = null; });
 
-if (!SR){ $("mic").disabled = true; status("這個瀏覽器不支援語音辨識，請改用 Chrome。"); }
+if (IOS) status("iPhone：用 Safari 開啟，聲音請從電腦或另一台裝置播放（同一支 iPhone 播放會搶走麥克風）。按「開始聆聽」，問麥克風時按允許。");
+if (!SR){ $("mic").disabled = true; status(IOS ? "這個瀏覽器不支援語音辨識，請改用 Safari。" : "這個瀏覽器不支援語音辨識，請改用 Chrome。"); }
 }
 </script>
 </body>
