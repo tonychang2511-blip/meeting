@@ -19,6 +19,9 @@ button.on{background:var(--red);border-color:var(--red);color:#fff}
 .en{margin:0;color:var(--mute);font-size:15px}
 .zh{margin:4px 0 0;font-size:22px;line-height:1.45}
 .live .en{font-style:italic}
+.tag{display:inline-block;font-size:12px;padding:0 6px;margin-right:6px;border-radius:6px;border:1px solid var(--line);color:var(--mute);font-style:normal}
+.tag.it{border-color:#1f8a4c;color:#1f8a4c}
+#swap.it{border-color:#1f8a4c;color:#1f8a4c;font-weight:600}
 .empty{color:var(--mute);padding:20px 0}
 label{font-size:14px;color:var(--mute)}
 select{font:inherit;font-size:15px;min-height:42px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 8px}
@@ -28,10 +31,12 @@ select{font:inherit;font-size:15px;min-height:42px;border-radius:10px;border:1px
 <header>
   <h1>會議即時字幕</h1>
   <button class="pri" id="mic">開始聆聽</button>
-  <label>對方口音 <select id="lang">
+  <label>聽的語言 <select id="lang">
     <option value="en-US">英文（美式）</option>
     <option value="en-GB">英文（英式／歐洲）</option>
+    <option value="it-IT">義大利文</option>
   </select></label>
+  <button id="swap">英 ⇄ 義</button>
   <button id="copy">複製最近對話（貼給 Claude 想回覆）</button>
   <button id="clear">清空</button>
   <div id="status">用 Chrome 開啟。Teams 改喇叭外放，按「開始聆聽」，瀏覽器問麥克風時按允許。</div>
@@ -49,46 +54,54 @@ function status(t){ $("status").textContent = t; }
 function scroll(){ const f = $("feed"); f.scrollTop = f.scrollHeight; }
 
 // ---- translation: Chrome built-in (on-device) first, Google Translate web as fallback ----
-async function initTranslator(){
+const translators = {};
+async function getTranslator(src){
+  if (src in translators) return translators[src];
+  translators[src] = null;
   try {
     if ("Translator" in self){
-      const a = await Translator.availability({sourceLanguage:"en", targetLanguage:"zh-Hant"});
+      const a = await Translator.availability({sourceLanguage:src, targetLanguage:"zh-Hant"});
       if (a !== "unavailable"){
-        translator = await Translator.create({sourceLanguage:"en", targetLanguage:"zh-Hant",
+        translators[src] = await Translator.create({sourceLanguage:src, targetLanguage:"zh-Hant",
           monitor(m){ m.addEventListener("downloadprogress", e => status(`下載翻譯模型 ${Math.round(e.loaded*100)}%…`)); }});
-        mode = "Chrome 內建翻譯"; return;
       }
     }
   } catch(e) {}
-  mode = "Google 翻譯";
+  return translators[src];
 }
-async function gtrans(text){
+async function initTranslator(){ mode = (await getTranslator("en")) ? "Chrome 內建翻譯" : "Google 翻譯"; }
+async function gtrans(text, src){
   const q = encodeURIComponent(text);
   try {
-    const r = await fetch("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-TW&q=" + q);
+    const r = await fetch(`https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${src}&tl=zh-TW&q=` + q);
     if (r.ok){ const j = await r.json(); const v = Array.isArray(j[0]) ? j[0][0] : j[0]; if (v) return v; }
   } catch(e) {}
-  const r = await fetch("https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=" + q);
+  const r = await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${src}&tl=zh-TW&dt=t&q=` + q);
   const j = await r.json(); return j[0].map(x => x[0]).join("");
 }
-async function tr(text){
-  if (translator){ try { return await translator.translate(text); } catch(e) {} }
+async function tr(text, src){
+  const t = await getTranslator(src);
+  if (t){ try { return await t.translate(text); } catch(e) {} }
   for (let i = 0; i < 3; i++){
-    try { return await gtrans(text); } catch(e){ await new Promise(r => setTimeout(r, 700 * (i + 1))); }
+    try { return await gtrans(text, src); } catch(e){ await new Promise(r => setTimeout(r, 700 * (i + 1))); }
   }
   throw new Error("fail");
 }
+const curSrc = () => $("lang").value.slice(0, 2);
 
 function add(en){
+  const src = curSrc();
   $("empty")?.remove();
   const el = document.createElement("div"); el.className = "item";
-  const a = document.createElement("p"); a.className = "en"; a.textContent = en;
+  const a = document.createElement("p"); a.className = "en";
+  const tag = document.createElement("span"); tag.className = "tag" + (src === "it" ? " it" : ""); tag.textContent = src === "it" ? "義" : "英";
+  a.append(tag, document.createTextNode(en));
   const b = document.createElement("p"); b.className = "zh"; b.textContent = "翻譯中…";
   el.append(a, b);
   if (liveEl) $("feed").insertBefore(el, liveEl); else $("feed").append(el);
-  const entry = {en, zh:""}; log.push(entry); scroll();
+  const entry = {en, zh:"", src}; log.push(entry); scroll();
   const go = () => { b.textContent = "翻譯中…"; el.onclick = null; el.style.cursor = "";
-    tr(en).then(z => { entry.zh = z; b.textContent = z; scroll(); })
+    tr(en, src).then(z => { entry.zh = z; b.textContent = z; scroll(); })
           .catch(() => { b.textContent = "（翻譯失敗，點這裡重試）"; el.style.cursor = "pointer"; el.onclick = go; }); };
   go();
 }
@@ -136,7 +149,7 @@ function start(){
   r.onend = () => { commitPending(true); if (rec === r && want) setTimeout(() => { if (want) start(); }, 150); };
   try { r.start(); }
   catch(e){ setTimeout(() => { try { r.start(); } catch(e2){ status("啟動失敗，請重新整理頁面再試。"); } }, 400); }
-  status(`聆聽中…對方停頓約 1 秒就會自動翻譯（翻譯：${mode}）`);
+  status(`聆聽中：${$("lang").selectedOptions[0].textContent}。對方停頓約 1 秒就會自動翻譯（翻譯：${mode}）`);
 }
 function stop(){ commitPending(true); kill(); live(""); }
 function ui(){ $("mic").textContent = want ? "停止聆聽" : "開始聆聽"; $("mic").classList.toggle("on", want); if (!want) status("已停止"); }
@@ -146,11 +159,23 @@ $("mic").addEventListener("click", () => {
   want = !want; ui();
   if (want) start(); else stop();
 });
-$("lang").addEventListener("change", () => { if (want){ commitPending(true); start(); } });
+let lastEn = "en-US";
+function langChanged(){
+  const it = $("lang").value === "it-IT";
+  if (!it) lastEn = $("lang").value;
+  $("swap").classList.toggle("it", it);
+  $("swap").textContent = it ? "義 → 切回英文" : "英 ⇄ 義";
+  if (want){ commitPending(true); start(); }
+}
+$("lang").addEventListener("change", langChanged);
+$("swap").addEventListener("click", () => {
+  $("lang").value = $("lang").value === "it-IT" ? lastEn : "it-IT";
+  langChanged();
+});
 
 $("copy").addEventListener("click", () => {
   const t = "以下是我跟 IVECO 原廠開會時對方最近說的話，請給我 2～3 個簡單口語的英文回覆選項，附中文意思：\n\n" +
-    log.slice(-8).map(x => "對方：" + x.en).join("\n");
+    log.slice(-8).map(x => "對方" + (x.src === "it" ? "（義大利文）" : "") + "：" + x.en + (x.src === "it" && x.zh ? "（" + x.zh + "）" : "")).join("\n");
   navigator.clipboard.writeText(t).then(() => { $("copy").textContent = "已複製！"; setTimeout(() => $("copy").textContent = "複製最近對話（貼給 Claude 想回覆）", 1500); });
 });
 $("clear").addEventListener("click", () => { log.length = 0; $("feed").innerHTML = '<p class="empty" id="empty">已清空。</p>'; liveEl = null; });
