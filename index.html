@@ -62,11 +62,21 @@ async function initTranslator(){
   } catch(e) {}
   mode = "Google 翻譯";
 }
+async function gtrans(text){
+  const q = encodeURIComponent(text);
+  try {
+    const r = await fetch("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-TW&q=" + q);
+    if (r.ok){ const j = await r.json(); const v = Array.isArray(j[0]) ? j[0][0] : j[0]; if (v) return v; }
+  } catch(e) {}
+  const r = await fetch("https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=" + q);
+  const j = await r.json(); return j[0].map(x => x[0]).join("");
+}
 async function tr(text){
   if (translator){ try { return await translator.translate(text); } catch(e) {} }
-  const u = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=" + encodeURIComponent(text);
-  const r = await fetch(u); const j = await r.json();
-  return j[0].map(x => x[0]).join("");
+  for (let i = 0; i < 3; i++){
+    try { return await gtrans(text); } catch(e){ await new Promise(r => setTimeout(r, 700 * (i + 1))); }
+  }
+  throw new Error("fail");
 }
 
 function add(en){
@@ -77,8 +87,10 @@ function add(en){
   el.append(a, b);
   if (liveEl) $("feed").insertBefore(el, liveEl); else $("feed").append(el);
   const entry = {en, zh:""}; log.push(entry); scroll();
-  tr(en).then(z => { entry.zh = z; b.textContent = z; scroll(); })
-        .catch(() => { b.textContent = "（翻譯失敗，檢查網路）"; });
+  const go = () => { b.textContent = "翻譯中…"; el.onclick = null; el.style.cursor = "";
+    tr(en).then(z => { entry.zh = z; b.textContent = z; scroll(); })
+          .catch(() => { b.textContent = "（翻譯失敗，點這裡重試）"; el.style.cursor = "pointer"; el.onclick = go; }); };
+  go();
 }
 function live(text){
   if (!text){ liveEl?.remove(); liveEl = null; return; }
