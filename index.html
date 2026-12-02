@@ -15,6 +15,9 @@ h1{font-size:22px;margin:0 12px 0 0}
 button{font:inherit;font-size:15px;min-height:42px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
 button.pri{background:var(--acc);border-color:var(--acc);color:var(--acc-ink);font-weight:600}
 button.on{background:var(--red);border-color:var(--red);color:#fff}
+button.nudge{animation:nudge 1s ease-in-out infinite}
+@keyframes nudge{50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--acc) 35%,transparent)}}
+@media(prefers-reduced-motion:reduce){button.nudge{animation:none;outline:3px solid var(--acc)}}
 #status{font-size:14px;color:var(--mute);flex-basis:100%}
 #feed{flex:1;overflow-y:auto;padding:6px 18px 20px}
 .item{padding:12px 0;border-bottom:1px solid var(--line)}
@@ -154,16 +157,24 @@ function commitPending(force){
 }
 setInterval(() => { if (want) commitPending(false); }, 300);
 
-let closing = null;
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let closing = null;                                    // {done, p}: the previous session until it has really ended
 function kill(){                                       // stop the current session; remember when it has really closed (iPhone needs this)
   if (!rec) return;
   const old = rec; rec = null; old.onresult = null; old.onerror = null; old.onstart = null; old.onaudiostart = null;
-  closing = new Promise(res => { old.onend = () => res(); setTimeout(res, 1000); });
-  try { old.abort(); } catch(e) {}
+  const c = {done: false}; closing = c;
+  c.p = new Promise(res => { const fin = () => { c.done = true; res(); }; old.onend = fin; setTimeout(fin, 1000); });
+  try { old.stop(); } catch(e) {}
+  setTimeout(() => { if (!c.done) try { old.abort(); } catch(e) {} }, 400);
 }
+let startGen = 0;
 async function start(){
+  const gen = ++startGen;                              // only the most recent start request may open the microphone
   kill();
-  if (closing){ const c = closing; closing = null; status("切換中…"); await c; }
+  // iPhone only starts reliably straight from a tap: if the old session is already closed, start right now (no waiting)
+  if (closing && !closing.done){ const c = closing; status("切換中…"); await c.p; }
+  if (gen !== startGen) return;
+  closing = null;
   if (!want) return;
   sessionText = ""; committed = 0; lastChange = Date.now();
   const r = new SR(); rec = r; let started = false;
@@ -198,6 +209,7 @@ function stop(){ commitPending(true); kill(); live(""); }
 function ui(){ $("mic").textContent = want ? "停止聆聽" : "開始聆聽"; $("mic").classList.toggle("on", want); if (!want) status("已停止"); }
 
 $("mic").addEventListener("click", () => {
+  $("mic").classList.remove("nudge");
   if (!SR){ status("這個瀏覽器不支援語音辨識，請改用 Chrome。"); return; }
   want = !want; ui();
   if (want) start(); else stop();
@@ -207,7 +219,14 @@ document.querySelectorAll(".seg button").forEach(btn => btn.addEventListener("cl
   if (want) commitPending(true);
   selLang = btn.dataset.l;
   document.querySelectorAll(".seg button").forEach(x => { const on = x === btn; x.classList.toggle("sel", on); x.setAttribute("aria-pressed", on); });
-  if (want) start(); else activeLang = selLang;
+  if (!want){ activeLang = selLang; return; }
+  if (IOS){                                            // iPhone: switching while listening must be restarted by a tap
+    stop(); want = false; ui(); activeLang = selLang;
+    $("mic").classList.add("nudge");
+    status(`已切換到${LNAME[selLang]}。iPhone 需要再按一次「開始聆聽」。`);
+    return;
+  }
+  start();
 }));
 
 const hm = d => d.toTimeString().slice(0, 5);
