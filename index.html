@@ -38,6 +38,8 @@ select{font:inherit;font-size:15px;min-height:42px;border-radius:10px;border:1px
   </select></label>
   <button id="swap">英 ⇄ 義</button>
   <button id="copy">複製最近對話（貼給 Claude 想回覆）</button>
+  <button id="copyAll">複製整場紀錄</button>
+  <button id="dl">下載紀錄</button>
   <button id="clear">清空</button>
   <div id="status">用 Chrome 開啟。Teams 改喇叭外放，按「開始聆聽」，瀏覽器問麥克風時按允許。</div>
 </header>
@@ -99,7 +101,7 @@ function add(en){
   const b = document.createElement("p"); b.className = "zh"; b.textContent = "翻譯中…";
   el.append(a, b);
   if (liveEl) $("feed").insertBefore(el, liveEl); else $("feed").append(el);
-  const entry = {en, zh:"", src}; log.push(entry); scroll();
+  const entry = {en, zh:"", src, t:new Date()}; log.push(entry); scroll();
   const go = () => { b.textContent = "翻譯中…"; el.onclick = null; el.style.cursor = "";
     tr(en, src).then(z => { entry.zh = z; b.textContent = z; scroll(); })
           .catch(() => { b.textContent = "（翻譯失敗，點這裡重試）"; el.style.cursor = "pointer"; el.onclick = go; }); };
@@ -178,7 +180,27 @@ $("copy").addEventListener("click", () => {
     log.slice(-8).map(x => "對方" + (x.src === "it" ? "（義大利文）" : "") + "：" + x.en + (x.src === "it" && x.zh ? "（" + x.zh + "）" : "")).join("\n");
   navigator.clipboard.writeText(t).then(() => { $("copy").textContent = "已複製！"; setTimeout(() => $("copy").textContent = "複製最近對話（貼給 Claude 想回覆）", 1500); });
 });
-$("clear").addEventListener("click", () => { log.length = 0; $("feed").innerHTML = '<p class="empty" id="empty">已清空。</p>'; liveEl = null; });
+const hm = d => d.toTimeString().slice(0, 5);
+function fullLog(){
+  const day = log[0] ? log[0].t.toLocaleDateString("zh-TW") : new Date().toLocaleDateString("zh-TW");
+  return `會議逐字稿（${day}）\n\n` + log.map(x => `[${hm(x.t)}] ${x.src === "it" ? "義" : "英"}：${x.en}\n        中：${x.zh || "（未翻譯）"}`).join("\n\n");
+}
+function flash(btn, txt){ const o = btn.textContent; btn.textContent = txt; setTimeout(() => btn.textContent = o, 1500); }
+$("copyAll").addEventListener("click", e => {
+  const b = e.currentTarget;
+  if (!log.length){ flash(b, "還沒有紀錄"); return; }
+  navigator.clipboard.writeText(fullLog()).then(() => flash(b, "已複製整場！"), () => flash(b, "複製失敗"));
+});
+$("dl").addEventListener("click", e => {
+  if (!log.length){ flash(e.currentTarget, "還沒有紀錄"); return; }
+  const blob = new Blob(["\ufeff" + fullLog()], {type: "text/plain;charset=utf-8"});
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+  const d = log[0].t; a.download = `會議逐字稿_${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}_${hm(d).replace(":","")}.txt`;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+$("clear").addEventListener("click", () => {
+  if (log.length && !$("clear").dataset.sure){ $("clear").dataset.sure = 1; flash($("clear"), "再按一次確認清空"); setTimeout(() => delete $("clear").dataset.sure, 2500); return; }
+  delete $("clear").dataset.sure; log.length = 0; $("feed").innerHTML = '<p class="empty" id="empty">已清空。</p>'; liveEl = null; });
 
 if (!SR){ $("mic").disabled = true; status("這個瀏覽器不支援語音辨識，請改用 Chrome。"); }
 initTranslator();
