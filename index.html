@@ -58,6 +58,12 @@ footer{padding:10px 18px;border-top:1px solid var(--line);font-size:13px;color:v
 <script>
 {
 const $ = id => document.getElementById(id);
+// LINE / Facebook / Instagram / WeChat in-app browsers can't keep the microphone working: leave them for the real browser
+const UA = navigator.userAgent;
+const INAPP = /\bLine\/|FBAN|FBAV|Instagram|MicroMessenger|Messenger/i.test(UA);
+if (/\bLine\//i.test(UA) && !/openExternalBrowser=1/.test(location.search)){
+  location.replace(location.pathname + (location.search ? location.search + "&" : "?") + "openExternalBrowser=1" + location.hash);
+}
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const log = [];
 let rec = null, want = false, liveEl = null;
@@ -172,6 +178,8 @@ setInterval(() => { if (want) commitPending(false); }, 300);
 
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 let closing = null;                                    // {done, p}: the previous session until it has really ended
+let iosRec = null;                                     // iPhone: a second recognizer in the same page can look alive but hear nothing -> reuse one
+function newRec(){ if (!IOS) return new SR(); if (!iosRec) iosRec = new SR(); return iosRec; }
 function kill(){                                       // stop the current session; remember when it has really closed (iPhone needs this)
   if (!rec) return;
   const old = rec; rec = null; old.onresult = null; old.onerror = null; old.onstart = null; old.onaudiostart = null;
@@ -198,14 +206,14 @@ async function start(){
   closing = null;
   if (!want) return;
   sessionText = ""; committedText = ""; chunkStarts = []; lastChange = Date.now();
-  const r = new SR(); rec = r; let started = false, gotResult = false; const t0 = Date.now();
+  const r = newRec(); rec = r; let started = false, gotResult = false; const t0 = Date.now();
   activeLang = selLang; r.lang = activeLang; r.continuous = true; r.interimResults = true;
   const fail = () => {
     if (rec === r) kill();
     want = false; ui();
     status("沒有成功開始收音，請再按一次「開始聆聽」（手機切換語言後常需要重按）。");
   };
-  const listening = () => { started = true; lastHeard = lastHeard || Date.now(); status(`聆聽中：${LNAME[selLang]}。` + (selLang === "zh-TW" ? "直接記錄成逐字稿。" : "邊聽邊翻譯，對方停頓後會出現正式翻譯。")); };
+  const listening = () => { started = true; lastHeard = lastHeard || Date.now(); status(`聆聽中：${LNAME[selLang]}。` + (selLang === "zh-TW" ? "直接記錄成逐字稿。" : "邊聽邊翻譯，對方停頓後會出現正式翻譯。") + (IOS ? "（畫面最上方要有橘色麥克風點才是真的在收音）" : "")); };
   r.onstart = listening; r.onaudiostart = listening;
   r.onresult = e => {
     if (!started) listening();
@@ -295,7 +303,8 @@ $("clear").addEventListener("click", () => {
   if (log.length && !$("clear").dataset.sure){ $("clear").dataset.sure = 1; flash($("clear"), "再按一次確認清空"); setTimeout(() => delete $("clear").dataset.sure, 2500); return; }
   delete $("clear").dataset.sure; log.length = 0; $("feed").innerHTML = '<p class="empty" id="empty">已清空。</p>'; liveEl = null; });
 
-if (IOS) status("iPhone：用 Safari 開啟，聲音請從電腦或另一台裝置播放（同一支 iPhone 播放會搶走麥克風）。按「開始聆聽」，問麥克風時按允許。");
+if (INAPP){ status("⚠️ 你正在 App 內建的瀏覽器（例如 LINE）裡，麥克風很容易失效。請點右下角「⋯」或分享鈕 →「用 Safari 開啟」。"); $("status").style.color = "var(--red)"; }
+else if (IOS) status("iPhone：用 Safari 開啟，聲音請從電腦或另一台裝置播放（同一支 iPhone 播放會搶走麥克風）。按「開始聆聽」，問麥克風時按允許。");
 if (!SR){ $("mic").disabled = true; status(IOS ? "這個瀏覽器不支援語音辨識，請改用 Safari。" : "這個瀏覽器不支援語音辨識，請改用 Chrome。"); }
 }
 </script>
